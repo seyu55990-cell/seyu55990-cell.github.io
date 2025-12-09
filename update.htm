@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Audio Reader</title>
+<style>
+  * {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+  }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+    background: #fff;
+    color: #333;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .top-bar {
+    background: #f8f9fa;
+    padding: 12px 20px;
+    border-bottom: 1px solid #eaeaea;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .left-controls {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    flex: 1;
+  }
+
+  .right-controls {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+  }
+
+  .file-btn {
+    padding: 8px 16px;
+    background: #fff;
+    border: 1px solid #ddd;
+    border-radius: 6px;
+    font-size: 14px;
+    cursor: pointer;
+    white-space: nowrap;
+    position: relative;
+  }
+
+  .audio-player {
+    flex: 1;
+    min-width: 200px;
+    max-width: 100%;
+  }
+
+  audio {
+    width: 100%;
+    height: 36px;
+  }
+
+  .follow-btn {
+    padding: 8px 12px;
+    background: #4a90e2;
+    color: white;
+    border: none;
+    border-radius: 6px;
+    font-size: 14px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.2s;
+  }
+
+  .follow-btn:hover { background: #3a7bc8; }
+  .follow-btn:active { background: #2a6bb0; }
+  .follow-btn.active {
+    background: #2a6bb0;
+    box-shadow: inset 0 2px 4px rgba(0,0,0,0.1);
+  }
+
+  .text-area {
+    flex: 1;
+    padding: 30px 60px;
+    overflow-y: auto;
+    line-height: 1.6;
+    font-size: 15px;
+    max-width: 900px;
+    margin: 0 auto;
+    width: 100%;
+    user-select: text;
+  }
+
+  .line { margin: 14px 0; padding: 10px 0; }
+  .line.active-line { background: rgba(74,144,226,0.02); }
+
+  .word {
+    display: inline;
+    margin: 0 1px;
+    padding: 0;
+    font-weight: 600;
+    font-family: 'Segoe UI', Roboto, -apple-system, sans-serif;
+  }
+
+  .word.current {
+    color: #ffcc00 !important;
+    font-weight: 600;
+    background: none !important;
+  }
+
+  .punctuation { margin: 0 1px; }
+
+  .loading {
+    color: #666;
+    text-align: center;
+    padding: 40px;
+    font-size: 15px;
+  }
+
+  .hidden-input { 
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+</style>
+</head>
+<body>
+
+<div class="top-bar">
+  <div class="left-controls">
+    <label class="file-btn">
+      📁 音频
+      <input type="file" id="audioFile" accept="audio/*" class="hidden-input">
+    </label>
+
+    <label class="file-btn">
+      📄 字幕
+      <input type="file" id="srtFile" accept=".srt,.txt" class="hidden-input">
+    </label>
+
+    <div class="audio-player">
+      <audio id="audioPlayer" controls></audio>
+    </div>
+  </div>
+
+  <div class="right-controls">
+    <button id="followBtn" class="follow-btn" title="点击滚动到当前播放位置">📌</button>
+  </div>
+</div>
+
+<div class="text-area" id="textArea">
+  <div class="loading">上传音频文件和字幕文件开始阅读</div>
+</div>
+
+<script>
+// 等待DOM加载完成
+document.addEventListener('DOMContentLoaded', function() {
+  console.log('Audio Reader 初始化...');
+  
+  // 全局变量
+  let subtitles = [];
+  let currentLineIndex = -1;
+  let followMode = false;
+  
+  // 获取DOM元素
+  const audio = document.getElementById('audioPlayer');
+  const followBtn = document.getElementById('followBtn');
+  const textArea = document.getElementById('textArea');
+  const audioFileInput = document.getElementById('audioFile');
+  const srtFileInput = document.getElementById('srtFile');
+  
+  // 检查元素是否存在
+  if (!audio || !followBtn || !textArea) {
+    console.error('找不到必要的DOM元素');
+    return;
+  }
+  
+  console.log('所有DOM元素加载成功');
+
+  // 解析时间函数
+  function parseTime(h, m, s, ms) {
+    return parseInt(h) * 3600 + parseInt(m) * 60 + parseInt(s) + parseInt(ms || 0) / 1000;
+  }
+
+  // 解析SRT文件
+  function parseSRT(text) {
+    console.log('开始解析SRT文件...');
+    const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    const result = [];
+    let i = 0;
+    
+    while (i < lines.length) {
+      // 跳过空行
+      while (i < lines.length && lines[i].trim() === '') i++;
+      if (i >= lines.length) break;
+      
+      // 序号行
+      const indexLine = lines[i].trim();
+      if (!/^\d+$/.test(indexLine)) {
+        i++;
+        continue;
+      }
+      i++;
+      
+      if (i >= lines.length) break;
+      
+      // 时间行
+      const timeLine = lines[i];
+      let timeMatch = timeLine.match(/(\d{2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2})[,.](\d{3})/);
+      
+      if (!timeMatch) {
+        timeMatch = timeLine.match(/(\d{2}):(\d{2}):(\d{2})\.(\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2})\.(\d{3})/);
+      }
+      
+      if (!timeMatch) {
+        timeMatch = timeLine.match(/(\d{2}):(\d{2}):(\d{2})\s*-->\s*(\d{2}):(\d{2}):(\d{2})/);
+        if (timeMatch) {
+          timeMatch[4] = '000';
+          timeMatch[8] = '000';
+        }
+      }
+      
+      if (!timeMatch) {
+        console.warn('无法解析时间行:', timeLine);
+        i++;
+        continue;
+      }
+      
+      const start = parseTime(timeMatch[1], timeMatch[2], timeMatch[3], timeMatch[4]);
+      const end = parseTime(timeMatch[5], timeMatch[6], timeMatch[7], timeMatch[8]);
+      i++;
+      
+      if (i >= lines.length) break;
+      
+      // 字幕文本行
+      const textLines = [];
+      while (i < lines.length && lines[i].trim() !== '' && !/^\d+$/.test(lines[i].trim())) {
+        textLines.push(lines[i].trim());
+        i++;
+      }
+      
+      const text = textLines.join(' ');
+      const words = splitIntoWords(text);
+      
+      if (words.length > 0) {
+        result.push({
+          index: parseInt(indexLine),
+          start: start,
+          end: end,
+          text: text,
+          words: words,
+          duration: end - start
+        });
+      }
+    }
+    
+    console.log(`解析完成，共 ${result.length} 条字幕`);
+    return result;
+  }
+
+  // 分割文本为单词
+  function splitIntoWords(text) {
+    const regex = /([\w'-]+|[.,!?;:"'])/g;
+    const matches = text.match(regex) || [];
+    return matches.map(m => 
+      /^[.,!?;:"']$/.test(m) ? { type: 'punctuation', text: m } : { type: 'word', text: m }
+    );
+  }
+
+  // 修正时间戳
+  function fixTimestamps(subs, dur) {
+    if (subs.length === 0) return subs;
+    
+    const last = subs[subs.length - 1].end;
+    const needsFix = last > dur * 1.5 || subs[0].start > 3600;
+    
+    if (!needsFix) return subs;
+    
+    // 尝试减去小时偏移
+    const first = subs[0].start;
+    const hourOffset = Math.floor(first / 3600) * 3600;
+    
+    if (hourOffset > 0) {
+      const testStart = subs[0].start - hourOffset;
+      const testEnd = subs[subs.length - 1].end - hourOffset;
+      
+      if (testEnd <= dur * 1.1 && testStart >= 0) {
+        return subs.map(s => ({
+          ...s,
+          start: Math.max(0, s.start - hourOffset),
+          end: Math.max(0, s.end - hourOffset)
+        }));
+      }
+    }
+    
+    // 按单词平均分配时间
+    const totalWords = subs.reduce((sum, s) => sum + s.words.filter(w => w.type === 'word').length, 0);
+    const avgWordDur = dur / totalWords;
+    let currentTime = 0;
+    
+    return subs.map(s => {
+      const wc = s.words.filter(w => w.type === 'word').length;
+      const durWord = wc * avgWordDur;
+      const newSub = {
+        ...s,
+        start: currentTime,
+        end: currentTime + durWord
+      };
+      currentTime += durWord;
+      return newSub;
+    });
+  }
+
+  // 渲染文本
+  function renderText() {
+    console.log('渲染文本...', subtitles.length);
+    
+    if (subtitles.length === 0) {
+      textArea.innerHTML = '<div class="loading">上传音频文件和字幕文件开始阅读</div>';
+      return;
+    }
+    
+    let html = '';
+    subtitles.forEach((sub, i) => {
+      html += `<div class="line" id="line-${i}">`;
+      sub.words.forEach((w, j) => {
+        if (w.type === 'word') {
+          html += `<span class="word" id="word-${i}-${j}">${w.text} </span>`;
+        } else {
+          html += `<span class="punctuation">${w.text} </span>`;
+        }
+      });
+      html += '</div>';
+    });
+    
+    textArea.innerHTML = html;
+    console.log('文本渲染完成');
+  }
+
+  // 滚动到当前行
+  function scrollToCurrentLine() {
+    if (currentLineIndex === -1) return;
+    
+    const line = document.getElementById(`line-${currentLineIndex}`);
+    if (!line) return;
+    
+    textArea.scrollTop = line.offsetTop - textArea.clientHeight / 2 + line.offsetHeight / 2;
+  }
+
+  // 更新高亮
+  function updateHighlight() {
+    const t = audio.currentTime;
+    let newLineIndex = -1;
+    
+    // 查找当前播放的行
+    for (let i = 0; i < subtitles.length; i++) {
+      if (t >= subtitles[i].start && t < subtitles[i].end) {
+        newLineIndex = i;
+        break;
+      }
+    }
+    
+    // 更新行高亮
+    if (newLineIndex !== currentLineIndex) {
+      // 移除旧行高亮
+      if (currentLineIndex !== -1) {
+        const oldLine = document.getElementById(`line-${currentLineIndex}`);
+        if (oldLine) oldLine.classList.remove('active-line');
+      }
+      
+      // 添加新行高亮
+      if (newLineIndex !== -1) {
+        const newLine = document.getElementById(`line-${newLineIndex}`);
+        if (newLine) {
+          newLine.classList.add('active-line');
+          if (followMode) scrollToCurrentLine();
+        }
+      }
+      
+      currentLineIndex = newLineIndex;
+    }
+    
+    // 移除所有单词高亮
+    document.querySelectorAll('.word.current').forEach(el => el.classList.remove('current'));
+    
+    // 添加当前单词高亮
+    if (currentLineIndex !== -1) {
+      const sub = subtitles[currentLineIndex];
+      const elapsed = t - sub.start;
+      const progress = Math.min(elapsed / sub.duration, 0.999);
+      const wordCount = sub.words.filter(w => w.type === 'word').length;
+      
+      if (wordCount > 0) {
+        const wordIndex = Math.min(Math.floor(progress * wordCount), wordCount - 1);
+        const wordEl = document.getElementById(`word-${currentLineIndex}-${wordIndex}`);
+        if (wordEl) {
+          wordEl.classList.add('current');
+        }
+      }
+    }
+  }
+
+  // 音频文件上传事件
+  audioFileInput.addEventListener('change', function(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    
+    console.log('音频文件已选择:', file.name);
+    const url = URL.createObjectURL(file);
+    audio.src = url;
+    
+    audio.onloadedmetadata = function() {
+      console.log('音频元数据加载完成，时长:', audio.duration);
+      if (subtitles.length > 0) {
+        subtitles = fixTimestamps(subtitles, audio.duration);
+        renderText();
+      }
+    };
+  });
+
+  // 字幕文件上传事件
+  srtFileInput.addEventListener('change', function(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    
+    console.log('字幕文件已选择:', file.name);
+    const reader = new FileReader();
+    
+    reader.onload = function() {
+      console.log('开始解析字幕文件内容...');
+      const raw = parseSRT(reader.result);
+      
+      if (raw.length === 0) {
+        alert('无法解析字幕文件，请检查格式是否为SRT');
+        return;
+      }
+      
+      subtitles = raw;
+      
+      if (audio.duration && audio.duration > 0) {
+        subtitles = fixTimestamps(subtitles, audio.duration);
+      }
+      
+      renderText();
+    };
+    
+    reader.readAsText(file);
+  });
+
+  // 跟随按钮点击事件
+  followBtn.addEventListener('click', function() {
+    if (currentLineIndex !== -1) {
+      scrollToCurrentLine();
+      followBtn.classList.add('active');
+      setTimeout(() => followBtn.classList.remove('active'), 300);
+    }
+  });
+
+  // 音频时间更新事件
+  audio.addEventListener('timeupdate', updateHighlight);
+
+  // 初始渲染
+  renderText();
+  
+  console.log('Audio Reader 初始化完成');
+});
+</script>
+
+</body>
+</html>
